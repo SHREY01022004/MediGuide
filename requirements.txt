@@ -6,4 +6,4 @@ datasets
 rouge_score
 numpy
 pandas
-gdown
+huggingface_hub
