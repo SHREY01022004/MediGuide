@@ -1,6 +1,9 @@
+streamlit
+torch
 transformers
 peft
-torch
 datasets
 rouge_score
 numpy
+pandas
+gdown
