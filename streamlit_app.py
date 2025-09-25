@@ -7,9 +7,8 @@ import numpy as np
 import pandas as pd
 from transformers import GPT2LMHeadModel, GPT2Tokenizer
 from peft import PeftModel
+from huggingface_hub import hf_hub_download
 import tempfile
-import pickle
-import gdown
 
 # Set page configuration
 st.set_page_config(
@@ -34,17 +33,6 @@ st.markdown("""
     text-align: center;
     margin-bottom: 3rem;
 }
-.model-card {
-    border: 2px solid #e6e6e6;
-    border-radius: 10px;
-    padding: 1rem;
-    margin: 1rem 0;
-    background-color: #f8f9fa;
-}
-.model-selected {
-    border-color: #1f77b4;
-    background-color: #e6f3ff;
-}
 .generation-output {
     background-color: #f5f5f5;
     padding: 1rem;
@@ -60,18 +48,10 @@ st.markdown("""
     margin: 1rem 0;
     border-left: 4px solid #f39c12;
 }
-.error-box {
-    background-color: #f8d7da;
-    border: 1px solid #f5c6cb;
-    border-radius: 8px;
-    padding: 1rem;
-    margin: 1rem 0;
-    border-left: 4px solid #dc3545;
-}
 </style>
 """, unsafe_allow_html=True)
 
-# Model performance data
+# Model configuration - UPDATE THESE WITH YOUR HUGGING FACE MODEL REPO NAMES
 MODEL_RESULTS = {
     "basic": {
         "name": "Basic Fine-Tuned GPT-2",
@@ -81,7 +61,7 @@ MODEL_RESULTS = {
         "latency": 0.791,
         "perplexity": 2.3795,
         "description": "Full model fine-tuning approach with complete parameter updates",
-        "model_path": "./mediguide-gpt2-finetuned"
+        "hf_model_name": "shrey01022004/mediguide-gpt2-finetuned"  # Replace with your HF repo
     },
     "prompt": {
         "name": "Prompt-Tuned GPT-2",
@@ -91,7 +71,7 @@ MODEL_RESULTS = {
         "latency": 1.570,
         "perplexity": 3.8763,
         "description": "Parameter-efficient fine-tuning using virtual prompt tokens",
-        "model_path": "./mediguide-gpt2-prompt-tuned-v2"
+        "hf_model_name": "shrey01022004/mediguide-gpt2-prompt-tuned"  # Replace with your HF repo
     },
     "lora": {
         "name": "LoRA Fine-Tuned GPT-2",
@@ -101,32 +81,29 @@ MODEL_RESULTS = {
         "latency": 1.955,
         "perplexity": 11.4105,
         "description": "Low-Rank Adaptation fine-tuning with efficient parameter updates",
-        "model_path": "./mediguide-gpt2-lora"
+        "hf_model_name": "shrey01022004/mediguide-gpt2-lora"  # Replace with your HF repo
     }
 }
 
 @st.cache_resource
-def load_model(model_type):
-    """Load the selected model with caching for performance."""
+def load_model_from_hf(model_type):
+    """Load model from Hugging Face Hub."""
     try:
         model_info = MODEL_RESULTS[model_type]
-        model_path = model_info["model_path"]
+        hf_model_name = model_info["hf_model_name"]
         
-        # Check if model files exist locally
-        if not os.path.exists(model_path):
-            st.warning(f"⚠️ Model files not found at {model_path}. Please ensure models are available.")
-            return None, None, f"Model files not found for {model_info['name']}"
+        st.info(f"⏳ Loading {model_info['name']} from Hugging Face Hub...")
         
         # Load tokenizer
-        tokenizer = GPT2Tokenizer.from_pretrained(model_path)
+        tokenizer = GPT2Tokenizer.from_pretrained(hf_model_name)
         if tokenizer.pad_token is None:
             tokenizer.pad_token = tokenizer.eos_token
         
         # Load model based on type
         if model_type == "basic":
-            # Load basic fine-tuned model
+            # Load basic fine-tuned model directly
             model = GPT2LMHeadModel.from_pretrained(
-                model_path,
+                hf_model_name,
                 torch_dtype=torch.float16 if torch.cuda.is_available() else torch.float32,
                 low_cpu_mem_usage=True
             )
@@ -137,25 +114,56 @@ def load_model(model_type):
                 torch_dtype=torch.float16 if torch.cuda.is_available() else torch.float32,
                 low_cpu_mem_usage=True
             )
-            model = PeftModel.from_pretrained(base_model, model_path)
+            model = PeftModel.from_pretrained(base_model, hf_model_name)
         
         # Move to appropriate device
         device = "cuda" if torch.cuda.is_available() else "cpu"
         model = model.to(device)
         model.eval()
         
+        st.success(f"✅ Successfully loaded {model_info['name']} from Hugging Face!")
         return model, tokenizer, None
         
     except Exception as e:
         error_msg = f"Error loading {model_info['name']}: {str(e)}"
-        st.error(error_msg)
+        st.error(f"❌ {error_msg}")
+        return None, None, error_msg
+
+@st.cache_resource
+def load_demo_model():
+    """Load a lightweight demo model for demonstration when full models are unavailable."""
+    try:
+        st.info("⏳ Loading demo GPT-2 model for demonstration...")
+        tokenizer = GPT2Tokenizer.from_pretrained("gpt2")
+        if tokenizer.pad_token is None:
+            tokenizer.pad_token = tokenizer.eos_token
+        
+        model = GPT2LMHeadModel.from_pretrained(
+            "gpt2",
+            torch_dtype=torch.float16 if torch.cuda.is_available() else torch.float32,
+            low_cpu_mem_usage=True
+        )
+        
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        model = model.to(device)
+        model.eval()
+        
+        st.warning("⚠️ Using base GPT-2 for demo. Upload your fine-tuned models to Hugging Face for full functionality.")
+        return model, tokenizer, None
+        
+    except Exception as e:
+        error_msg = f"Error loading demo model: {str(e)}"
+        st.error(f"❌ {error_msg}")
         return None, None, error_msg
 
 def generate_response(model, tokenizer, prompt, max_length=150, min_length=40):
     """Generate response using the loaded model."""
     try:
+        # Create medical-focused prompt
+        medical_prompt = f"Medical Question: {prompt}\n\nDetailed Medical Answer:"
+        
         # Tokenize input
-        inputs = tokenizer(prompt, return_tensors="pt")
+        inputs = tokenizer(medical_prompt, return_tensors="pt", max_length=512, truncation=True)
         device = next(model.parameters()).device
         inputs = {k: v.to(device) for k, v in inputs.items()}
         
@@ -164,15 +172,15 @@ def generate_response(model, tokenizer, prompt, max_length=150, min_length=40):
         with torch.no_grad():
             outputs = model.generate(
                 inputs["input_ids"],
-                max_length=max_length,
-                min_length=min_length,
+                max_length=max_length + len(inputs["input_ids"][0]),
+                min_length=min_length + len(inputs["input_ids"][0]),
                 num_return_sequences=1,
                 no_repeat_ngram_size=2,
-                early_stopping=False,
                 pad_token_id=tokenizer.eos_token_id,
-                do_sample=False,
+                do_sample=True,
                 temperature=0.7,
-                top_p=0.9
+                top_p=0.9,
+                early_stopping=True
             )
         
         generation_time = time.time() - start_time
@@ -181,21 +189,18 @@ def generate_response(model, tokenizer, prompt, max_length=150, min_length=40):
         response = tokenizer.decode(outputs[0], skip_special_tokens=True)
         
         # Remove the input prompt from the response
-        if prompt in response:
-            response = response.replace(prompt, "").strip()
+        if medical_prompt in response:
+            response = response.replace(medical_prompt, "").strip()
+        
+        # Add medical disclaimer
+        if response:
+            response += "\n\n⚠️ This is AI-generated information. Always consult qualified healthcare professionals for medical advice."
         
         return response, generation_time
         
     except Exception as e:
         st.error(f"Error generating response: {str(e)}")
         return f"Error generating response: {str(e)}", 0
-
-def download_models_from_drive():
-    """Download models from Google Drive if not present locally."""
-    # This function would be used to download models from Google Drive
-    # You would need to implement this based on your model storage solution
-    st.info("📥 Model downloading functionality would be implemented here for production use.")
-    pass
 
 # Initialize session state
 if 'selected_model' not in st.session_state:
@@ -247,39 +252,41 @@ with col2:
     st.metric("Latency", f"{current_model_info['latency']:.3f}s")
 
 # Model loading section
-st.sidebar.markdown("### 🔄 Model Status")
-if st.sidebar.button("🚀 Load Selected Model", type="primary"):
-    with st.spinner(f"Loading {current_model_info['name']}..."):
-        model, tokenizer, error = load_model(selected_model)
+st.sidebar.markdown("### 🔄 Model Loading")
+
+# Option to load from Hugging Face
+if st.sidebar.button("🤗 Load from Hugging Face", type="primary"):
+    with st.spinner(f"Loading {current_model_info['name']} from Hugging Face Hub..."):
+        model, tokenizer, error = load_model_from_hf(selected_model)
         if error is None:
             st.session_state.current_model = model
             st.session_state.current_tokenizer = tokenizer
             st.session_state.model_loaded = True
-            st.sidebar.success("✅ Model loaded successfully!")
         else:
-            st.sidebar.error(f"❌ Failed to load model: {error}")
+            st.session_state.model_loaded = False
+
+# Option to load demo model
+if st.sidebar.button("🎯 Load Demo Model", help="Load base GPT-2 for demonstration"):
+    with st.spinner("Loading demo GPT-2 model..."):
+        model, tokenizer, error = load_demo_model()
+        if error is None:
+            st.session_state.current_model = model
+            st.session_state.current_tokenizer = tokenizer
+            st.session_state.model_loaded = True
+        else:
             st.session_state.model_loaded = False
 
 # Display model status
 if st.session_state.model_loaded and st.session_state.current_model is not None:
-    st.sidebar.success(f"✅ {current_model_info['name']} is loaded and ready!")
+    st.sidebar.success(f"✅ Model loaded and ready!")
 else:
-    st.sidebar.warning("⏳ No model loaded. Click 'Load Selected Model' to begin.")
+    st.sidebar.warning("⏳ No model loaded. Choose a loading option above.")
 
 # Main content area
 col1, col2 = st.columns([2, 1])
 
 with col1:
     st.subheader("💬 Ask a Medical Question")
-    
-    # Check if model is loaded
-    if not st.session_state.model_loaded or st.session_state.current_model is None:
-        st.markdown("""
-        <div class="warning-box">
-            <strong>⚠️ Model Not Loaded</strong><br>
-            Please load a model using the sidebar before asking questions.
-        </div>
-        """, unsafe_allow_html=True)
     
     # Pre-defined example questions
     example_questions = [
@@ -306,33 +313,35 @@ with col1:
         "Enter your medical question:",
         value=st.session_state.user_question,
         height=100,
-        placeholder="e.g., List the symptoms of diabetes in this format: 'The symptoms of diabetes include [list symptoms]. Consult a healthcare provider for diagnosis.'"
+        placeholder="e.g., List the symptoms of diabetes"
     )
     
     # Advanced settings
     with st.expander("🔧 Advanced Generation Settings"):
         max_length = st.slider("Maximum Response Length", 50, 300, 150, step=10)
         min_length = st.slider("Minimum Response Length", 20, 100, 40, step=5)
-        st.info("Adjust these settings to control the length of generated responses.")
     
     # Generate response button
     if st.button("🔍 Generate Answer", type="primary"):
         if not user_question.strip():
             st.warning("Please enter a medical question to get started!")
         elif not st.session_state.model_loaded or st.session_state.current_model is None:
-            st.error("Please load a model first using the sidebar.")
+            st.markdown("""
+            <div class="warning-box">
+                <strong>⚠️ Model Not Loaded</strong><br>
+                Please load a model using the sidebar options:
+                <ul>
+                    <li><strong>🤗 Load from Hugging Face:</strong> Load your fine-tuned models (requires uploading to HF first)</li>
+                    <li><strong>🎯 Load Demo Model:</strong> Load base GPT-2 for demonstration</li>
+                </ul>
+            </div>
+            """, unsafe_allow_html=True)
         else:
-            # Format the prompt based on model type
-            if selected_model == "prompt":
-                formatted_prompt = f"Answer the medical question accurately: {user_question}"
-            else:
-                formatted_prompt = f"List the symptoms of {user_question.lower().replace('list the symptoms of', '').replace('what are the symptoms of', '').strip()} in this format: 'The symptoms include [list symptoms]. Consult a healthcare provider for diagnosis.'"
-            
-            with st.spinner(f"Generating response using {current_model_info['name']}..."):
+            with st.spinner(f"Generating response..."):
                 response, generation_time = generate_response(
                     st.session_state.current_model,
                     st.session_state.current_tokenizer,
-                    formatted_prompt,
+                    user_question,
                     max_length=max_length,
                     min_length=min_length
                 )
@@ -352,59 +361,38 @@ with col1:
                     st.metric("Word Count", len(response.split()))
                 with metric_cols[3]:
                     st.metric("Character Count", len(response))
-                
-                # Medical disclaimer
-                st.markdown("""
-                <div class="warning-box">
-                    <strong>⚠️ Medical Disclaimer</strong><br>
-                    This response is generated by an AI model and is for educational purposes only. 
-                    Always consult qualified healthcare professionals for medical advice, diagnosis, and treatment.
-                </div>
-                """, unsafe_allow_html=True)
 
 with col2:
-    st.subheader("📋 Project Overview")
+    st.subheader("📋 Setup Instructions")
     
     st.markdown("""
-    **MEDIGUIDE** is a medical question-answering system that uses fine-tuned GPT-2 models to provide informative responses about medical conditions and symptoms.
+    ### 🚀 To Enable Full Functionality:
     
-    ### 🎯 Key Features:
-    - **Three Model Variants**: Basic, Prompt-Tuned, and LoRA fine-tuned models
-    - **Real Model Inference**: Actual model loading and text generation
-    - **Medical Dataset**: Trained on MedQuAD dataset
-    - **Performance Metrics**: ROUGE scores, latency, and perplexity evaluation
-    - **Interactive Interface**: Professional web interface for medical Q&A
+    **1. Upload Models to Hugging Face:**
+    ```bash
+    # For each of your fine-tuned models
+    huggingface-cli login
     
-    ### 🔧 Technical Details:
-    - **Framework**: PyTorch + HuggingFace Transformers
-    - **Fine-tuning**: PEFT (Parameter Efficient Fine-Tuning)
-    - **Models**: GPT-2 with specialized medical fine-tuning
-    - **Caching**: Optimized model loading with Streamlit caching
+    # Upload basic model
+    cd mediguide-gpt2-finetuned
+    git lfs install
+    git init
+    git remote add origin https://huggingface.co/USERNAME/mediguide-gpt2-finetuned
+    git add .
+    git commit -m "Upload fine-tuned model"
+    git push origin main
+    ```
     
-    ### ⚠️ Important Notes:
-    - Models need to be available locally or via cloud storage
-    - GPU acceleration supported when available
-    - Memory optimization for large model deployment
+    **2. Update Model Names:**
+    Edit the `hf_model_name` values in the code with your actual Hugging Face repository names.
+    
+    **3. Try Demo Mode:**
+    Click "🎯 Load Demo Model" to test with base GPT-2.
     """)
     
-    # System information
-    st.subheader("💻 System Information")
-    system_info = {
-        'PyTorch Available': torch.cuda.is_available() if 'torch' in locals() else "N/A",
-        'Device': "CUDA" if torch.cuda.is_available() else "CPU",
-        'Model Loaded': "✅ Yes" if st.session_state.model_loaded else "❌ No",
-        'Selected Model': current_model_info['name']
-    }
-    
-    for key, value in system_info.items():
-        st.text(f"{key}: {value}")
-    
-    # Model comparison chart
     st.subheader("📊 Model Comparison")
-    
-    # Create comparison data
     comparison_data = {
-        'Model': ['LoRA', 'Prompt', 'Basic'],
+        'Model': ['Basic', 'Prompt', 'LoRA'],
         'ROUGE-1': [0.2479, 0.1722, 0.2143],
         'ROUGE-2': [0.1681, 0.0268, 0.1084],
         'ROUGE-L': [0.1983, 0.1060, 0.1429],
@@ -414,6 +402,17 @@ with col2:
     
     df = pd.DataFrame(comparison_data)
     st.dataframe(df, use_container_width=True)
+    
+    # System information
+    st.subheader("💻 System Status")
+    system_info = {
+        'Device': "CUDA" if torch.cuda.is_available() else "CPU",
+        'Model Loaded': "✅ Yes" if st.session_state.model_loaded else "❌ No",
+        'Selected Model': current_model_info['name']
+    }
+    
+    for key, value in system_info.items():
+        st.text(f"{key}: {value}")
 
 # Footer
 st.markdown("---")
@@ -421,6 +420,5 @@ st.markdown("""
 <div style="text-align: center; color: #666; padding: 2rem;">
     <p><strong>MEDIGUIDE Project</strong> | Fine-tuned GPT-2 for Medical Question-Answering</p>
     <p>⚠️ For educational purposes only. Always consult healthcare professionals for medical advice.</p>
-    <p>🔬 Real model inference with HuggingFace Transformers and PEFT</p>
 </div>
 """, unsafe_allow_html=True)
